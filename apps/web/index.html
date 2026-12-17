@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MobiGuard AI</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui;display:flex;height:100vh;color:#202124}
+aside{width:360px;overflow:auto;padding:14px;box-shadow:0 0 12px #0004;z-index:1000}#map{flex:1}
+input,select{width:100%;padding:10px 14px;margin:4px 0;border:1px solid #dadce0;border-radius:20px}
+button{padding:8px 14px;margin:3px 2px;border:0;border-radius:18px;background:#1a73e8;color:#fff;cursor:pointer}
+.red{background:#d93025}h1{color:#1a73e8;margin:0;font-size:22px}
+.card{border:1px solid #dadce0;border-radius:12px;padding:10px;margin:6px 0;white-space:pre-wrap}.me{background:#e8f0fe}
+#app{display:none}
+@media(max-width:700px){body{flex-direction:column-reverse}aside{width:100%;height:55vh}}
+</style>
+<aside>
+<h1>MobiGuard AI</h1><p id="msg">Log in to start. Do not use while driving.</p>
+<div id="login"><input id="name" placeholder="Name"><input id="password" type="password" placeholder="Password (8+)">
+<button onclick="auth('login')">Log in</button><button onclick="auth('register')">Register</button></div>
+<div id="app">
+<input id="q" placeholder="🔍 Search destination"><select id="mode"><option>car<option>walk<option>bike</select>
+<button onclick="directions()">Directions</button><button onclick="locate()">My location</button>
+<button onclick="compare()">Compare modes</button><div id="routes"></div>
+<h3>AI assistant</h3><div id="chat"></div><input id="ask" placeholder="Any hazards near me?"><button onclick="askIt()">Send</button>
+<h3>Report a hazard here</h3><select id="kind"><option>pothole<option>waterlogging<option>roadblock<option>construction<option>accident<option>debris</select>
+<input id="desc" placeholder="Description"><button onclick="report()">Report</button><div id="list"></div>
+<h3>My preference</h3><input id="pref" placeholder="I prefer the bus"><button onclick="savePref()">Remember (I consent)</button><button onclick="showPref()">Show</button>
+<h3>Emergency (simulated)</h3><input id="cname" placeholder="Contact name"><input id="phone" placeholder="Contact phone">
+<button onclick="contact()">Save contact</button><button class="red" onclick="sos()">SOS</button>
+</div></aside>
+<div id="map"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+let token='', here=[17.9689,79.5941], lines=[];
+const map=L.map('map').setView(here,14);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap contributors'}).addTo(map);
+const pin=L.marker(here).addTo(map), dots=L.layerGroup().addTo(map);
+map.on('click',e=>go(e.latlng.lat,e.latlng.lng));
+window.onunhandledrejection=e=>say(e.reason?.message||String(e.reason));
+async function api(path,body){
+  const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{Authorization:token},body:body&&JSON.stringify(body)});
+  const d=await r.json(); if(!r.ok) throw d.error; return d;
+}
+function card(box,text,cls=''){const d=document.createElement('div');d.className='card '+cls;d.textContent=text;$(box).append(d);return d}
+function go(a,o){here=[a,o];pin.setLatLng(here);map.panTo(here);if(token)load()}
+function locate(){navigator.geolocation.getCurrentPosition(p=>go(p.coords.latitude,p.coords.longitude),()=>say('Location unavailable'))}
+async function auth(kind){token=(await api(kind,{name:$('name').value,password:$('password').value})).token;$('login').style.display='none';$('app').style.display='block';load()}
+async function load(){
+  const d=await api(`incidents?lat=${here[0]}&lon=${here[1]}`);
+  $('list').replaceChildren();dots.clearLayers();
+  for(const i of d.incidents){
+    const active=['verified','corroborated'].includes(i.status), c=card('list',`${active?'⚠️ ':''}${i.kind} · ${i.distance} m · ${i.status}\n${i.description}`);
+    if(d.role==='moderator')for(const w of ['verify','resolve']){const b=document.createElement('button');b.textContent=w;b.onclick=async()=>{await api(w,{id:i.id});load()};c.append(b)}
+    L.circleMarker([i.lat,i.lon],{color:active?'#d93025':'#f9ab00'}).addTo(dots);
+  }
+  for(const n of d.notes)card('list','Road memory: '+n);
+  say(`${d.incidents.length} report(s) within 1 km · memory: ${d.memory}`);
+}
+async function report(){await api('incidents',{kind:$('kind').value,lat:here[0],lon:here[1],description:$('desc').value});load()}
+async function directions(){
+  say('Searching…');const t=await api('search?q='+encodeURIComponent($('q').value));
+  const d=await api(`routes?lat=${here[0]}&lon=${here[1]}&to_lat=${t.lat}&to_lon=${t.lon}&mode=${$('mode').value}`);
+  lines.forEach(l=>l.remove());$('routes').replaceChildren();
+  lines=d.routes.map((r,n)=>{card('routes',`${n?'Alternative':'Suggested'}: ${r.minutes} min · ${r.km} km · ${r.hazards.length} hazard(s)`,n?'':'me');
+    return L.polyline(r.line.map(p=>[p[1],p[0]]),{color:n?'#9aa0a6':'#1a73e8',weight:6}).addTo(map)});
+  lines[0].bringToFront();map.fitBounds(lines[0].getBounds());say(d.note);
+}
+async function askIt(){const text=$('ask').value;card('chat',text,'me');$('ask').value='';
+  const d=await api('assistant',{text,lat:here[0],lon:here[1]});
+  const extra=(d.results||[]).map(x=>'• '+(x.name||x.kind)).join('\n');card('chat',`${d.reply}\n${extra}\n[${d.engine}]`)}
+async function contact(){await api('contacts',{name:$('cname').value,phone:$('phone').value});say('Contact saved')}
+async function sos(){const e=await api('emergency',{lat:here[0],lon:here[1]});
+  const d=await api('emergency/'+(confirm('SIMULATION. OK to confirm, Cancel for false alarm')?'confirm':'cancel'),{id:e.id});
+  say(`${d.status}. ${d.would_notify.length} contact(s) would be notified. Nothing was sent.`)}
+async function compare(){const t=await api('search?q='+encodeURIComponent($('q').value));
+  const d=await api(`transport?lat=${here[0]}&lon=${here[1]}&to_lat=${t.lat}&to_lon=${t.lon}`);
+  $('routes').replaceChildren();for(const [m,o] of Object.entries(d.options))card('routes',`${m}: ${o.minutes} min · ${o.km} km`);card('routes','Unavailable: '+d.unavailable)}
+async function savePref(){say('Memory: '+(await api('preferences',{text:$('pref').value,consent:true})).memory)}
+async function showPref(){const d=await api('preferences');say(d.notes.join(' | ')||'Memory: '+d.memory)}
+let found;
+async function askIt(){
+  const text=$('ask').value; card('chat',text,'me'); $('ask').value='';
+  const d=await api('assistant',{text,lat:here[0],lon:here[1]});
+  card('chat',`${d.reply}\n[${d.engine}]`);
+  found?.remove(); found=L.featureGroup().addTo(map);
+  for(const p of d.places||[]){
+    const label=document.createElement('div');
+    label.textContent=`${p.name} · ${p.category.replace('_',' ')} · ${p.distance_m} m`;
+    L.marker([p.lat,p.lon]).bindPopup(label).addTo(found);
+    card('chat',label.textContent).onclick=()=>map.setView([p.lat,p.lon],17);
+  }
+  if(d.places?.length) map.fitBounds(found.getBounds().extend(here));
+}
+</script>
